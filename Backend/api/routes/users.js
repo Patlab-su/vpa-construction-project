@@ -19,7 +19,10 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage });
 
-// GET /api/users
+/**
+ * GET /api/users
+ * ดึง users ทั้งหมด (รองรับ filter + pagination)
+ */
 router.get('/', async (req, res) => {
   try {
     const { role, active, page = 1, limit = 10 } = req.query;
@@ -62,11 +65,14 @@ router.get('/', async (req, res) => {
       }
     });
   } catch (error) {
+    console.error("❌ Fetch users error:", error);
     res.status(500).json({ success: false, message: 'Failed to fetch users', error: error.message });
   }
 });
 
-// GET /api/users/:id
+/**
+ * GET /api/users/:id
+ */
 router.get('/:id', async (req, res) => {
   try {
     const { id } = req.params;
@@ -79,25 +85,63 @@ router.get('/:id', async (req, res) => {
     if (!result.rows.length) return res.status(404).json({ success: false, message: 'User not found' });
     res.json({ success: true, data: result.rows[0] });
   } catch (error) {
+    console.error("❌ Fetch user error:", error);
     res.status(500).json({ success: false, message: 'Failed to fetch user', error: error.message });
   }
 });
 
-// POST /api/users
+/**
+ * POST /api/users
+ * สร้าง user ใหม่
+ */
 router.post('/', async (req, res) => {
   try {
-    const { username, password, email, phone, role, display_name, first_name, last_name, nickname } = req.body;
-    if (!username || !password || !email || !role || !display_name) {
+    const {
+      username,
+      password,
+      email,
+      phone,
+      role,
+      display_name,
+      first_name,
+      last_name,
+      nickname,
+      profile_picture,
+      is_active = true
+    } = req.body;
+
+    if (!username || !password || !email || !role) {
       return res.status(400).json({ success: false, message: 'Missing required fields' });
     }
+
     const password_hash = await bcrypt.hash(password, 10);
+
     const result = await pool.query(`
-      INSERT INTO users (username, password_hash, email, phone, role, display_name, first_name, last_name, nickname)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-      RETURNING user_id, username, email, role, display_name, first_name, last_name, nickname, is_active, created_at
-    `, [username, password_hash, email, phone, role, display_name, first_name, last_name, nickname]);
-    res.status(201).json({ success: true, message: 'User created successfully', data: result.rows[0] });
+      INSERT INTO users (username, password_hash, email, phone, role, display_name,
+                         first_name, last_name, nickname, profile_picture, is_active)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+      RETURNING user_id, username, email, role, display_name, first_name, last_name, nickname, profile_picture, is_active, created_at
+    `, [
+      username,
+      password_hash,
+      email,
+      phone || null,
+      role,
+      display_name || null,
+      first_name || null,
+      last_name || null,
+      nickname || null,
+      profile_picture || null,
+      is_active
+    ]);
+
+    res.status(201).json({
+      success: true,
+      message: 'User created successfully',
+      data: result.rows[0]
+    });
   } catch (error) {
+    console.error("❌ Create user error:", error);
     if (error.code === '23505') {
       res.status(400).json({ success: false, message: 'Username or email already exists' });
     } else {
@@ -106,11 +150,22 @@ router.post('/', async (req, res) => {
   }
 });
 
-// PUT /api/users/:id (update profile, รวม upload รูป)
+/**
+ * PUT /api/users/:id
+ */
 router.put('/:id', upload.single("profile_picture"), async (req, res) => {
   try {
     const { id } = req.params;
-    const { email, phone, display_name, first_name, last_name, nickname, is_active } = req.body;
+    const {
+      email,
+      phone,
+      display_name,
+      first_name,
+      last_name,
+      nickname,
+      is_active
+    } = req.body;
+
     const filePath = req.file ? `/uploads/profiles/${req.file.filename}` : null;
 
     const result = await pool.query(`
@@ -133,11 +188,14 @@ router.put('/:id', upload.single("profile_picture"), async (req, res) => {
     if (!result.rows.length) return res.status(404).json({ success: false, message: 'User not found' });
     res.json({ success: true, message: 'User updated successfully', data: result.rows[0] });
   } catch (error) {
+    console.error("❌ Update user error:", error);
     res.status(500).json({ success: false, message: 'Failed to update user', error: error.message });
   }
 });
 
-// DELETE /api/users/:id
+/**
+ * DELETE /api/users/:id
+ */
 router.delete('/:id', async (req, res) => {
   try {
     const { id } = req.params;
@@ -148,6 +206,7 @@ router.delete('/:id', async (req, res) => {
     if (!result.rows.length) return res.status(404).json({ success: false, message: 'User not found' });
     res.json({ success: true, message: 'User deleted successfully', data: result.rows[0] });
   } catch (error) {
+    console.error("❌ Delete user error:", error);
     res.status(500).json({ success: false, message: 'Failed to delete user', error: error.message });
   }
 });

@@ -65,6 +65,7 @@ router.get('/summary', verifyToken, async (req, res) => {
  * GET /api/expenses
  * รองรับ query: site_id, status, start_date, end_date
  * ✅ ถ้าไม่ส่ง status มา → แสดงเฉพาะ Approved
+ * ⚡ เพิ่ม join กับ sites + users เพื่อเอา site_name และ requested_by_display
  */
 router.get('/', verifyToken, async (req, res) => {
   try {
@@ -74,20 +75,25 @@ router.get('/', verifyToken, async (req, res) => {
     const params = [];
     let i = 1;
 
-    if (site_id) { cond.push(`site_id = $${i++}`); params.push(site_id); }
+    if (site_id) { cond.push(`e.site_id = $${i++}`); params.push(site_id); }
     if (status) {
-      cond.push(`status = $${i++}`);
+      cond.push(`e.status = $${i++}`);
       params.push(status);
     } else {
-      cond.push(`status = 'Approved'`); // ✅ default = Approved
+      cond.push(`e.status = 'Approved'`); // ✅ default = Approved
     }
-    if (start_date) { cond.push(`expense_date >= $${i++}`); params.push(start_date); }
-    if (end_date)   { cond.push(`expense_date <= $${i++}`); params.push(end_date); }
+    if (start_date) { cond.push(`e.expense_date >= $${i++}`); params.push(start_date); }
+    if (end_date)   { cond.push(`e.expense_date <= $${i++}`); params.push(end_date); }
 
     const { rows } = await pool.query(
-      `SELECT * FROM expenses
+      `SELECT e.*,
+              s.site_name,
+              u.display_name AS requested_by_display
+       FROM expenses e
+       LEFT JOIN sites s ON e.site_id = s.site_id
+       LEFT JOIN users u ON e.requested_by = u.user_id
        WHERE ${cond.join(' AND ')}
-       ORDER BY expense_date DESC, expense_id DESC`,
+       ORDER BY e.expense_date DESC, e.expense_id DESC`,
       params
     );
 
@@ -120,7 +126,7 @@ router.get('/:id', verifyToken, async (req, res) => {
 router.post(
   '/',
   verifyToken,
-  allowRoles('secretary', 'admin', 'ceo'),
+  allowRoles('Secretary', 'admin', 'CEO','Foreman'),
   upload.single("receipt_image"),
   async (req, res) => {
     try {

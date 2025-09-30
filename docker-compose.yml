@@ -1,0 +1,50 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: vpa_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: vpa_construction
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    # ✅ ไม่ใช้ mem_limit (เพราะ kernel ไม่รองรับ swap limit)
+    # แทนด้วย shm_size เพื่อให้ query ที่ต้องใช้ temp table มีพื้นที่เพียงพอ
+    shm_size: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d vpa_construction"]
+      interval: 20s    # เว้นช่วงนานขึ้น
+      timeout: 10s
+      retries: 10
+
+  backend:
+    build:
+      context: ./Backend
+      dockerfile: Dockerfile
+    container_name: vpa_backend
+    env_file:
+      - ./Backend/.env
+    volumes:
+      - ./Backend/uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    expose:
+      - "3000"
+
+  frontend:
+    build:
+      context: /root/vpa-starter-final   # 👉 โฟลเดอร์ frontend จริง
+      dockerfile: Dockerfile
+    container_name: vpa_frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:

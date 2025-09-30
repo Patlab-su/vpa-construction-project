@@ -88,12 +88,13 @@ router.post("/login", async (req, res) => {
     console.log(`✅ User ${username} logged in successfully`);
 
     // ตั้ง cookie HTTP-only
-    res.cookie("token", token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict",
-      maxAge: 60 * 60 * 1000 // 1 ชั่วโมง
-    });
+res.cookie("token", token, {
+  httpOnly: true,
+  secure: process.env.USE_HTTPS === "true",   // คุมด้วย env แทน
+  sameSite: process.env.USE_HTTPS === "true" ? "none" : "lax",
+  maxAge: 60 * 60 * 1000
+});
+
 
     res.json({ token, user });
   } catch (err) {

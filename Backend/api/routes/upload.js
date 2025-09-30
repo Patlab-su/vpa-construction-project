@@ -3,36 +3,27 @@ const express = require("express");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
+const sharp = require("sharp");
 
 const router = express.Router();
 
-// สร้างโฟลเดอร์เก็บไฟล์ ถ้ายังไม่มี
+// โฟลเดอร์เก็บไฟล์ (sites)
 const uploadDir = path.join(__dirname, "../uploads/sites");
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }
 
-// ตั้งค่าการเก็บไฟล์
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, uploadDir);
-  },
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const baseName = path.basename(file.originalname, ext).replace(/\s+/g, "_");
-    const uniqueName = `${Date.now()}-${baseName}${ext}`;
-    cb(null, uniqueName);
-  },
-});
+// ใช้ memoryStorage เก็บไฟล์ใน RAM ชั่วคราว
+const storage = multer.memoryStorage();
 
 // Filter เฉพาะไฟล์รูป
 const fileFilter = (req, file, cb) => {
-  const allowedTypes = /jpeg|jpg|png/;
+  const allowedTypes = /jpeg|jpg|png|webp/;
   const ext = path.extname(file.originalname).toLowerCase();
   if (allowedTypes.test(ext)) {
     cb(null, true);
   } else {
-    cb(new Error("Only JPEG, JPG, and PNG files are allowed"), false);
+    cb(new Error("Only JPEG, JPG, PNG, and WebP files are allowed"), false);
   }
 };
 
@@ -40,21 +31,36 @@ const fileFilter = (req, file, cb) => {
 const upload = multer({
   storage,
   fileFilter,
-  limits: { fileSize: 5 * 1024 * 1024 } // จำกัดขนาดไฟล์ 5MB
+  limits: { fileSize: 5 * 1024 * 1024 }, // จำกัดขนาดไฟล์ 5MB
 });
 
-// API สำหรับอัพโหลดรูป
-router.post("/", upload.single("image"), (req, res) => {
+// API สำหรับอัปโหลดรูป (resize + บีบอัด + แปลงเป็น WebP)
+router.post("/site-image", upload.single("image"), async (req, res) => {
   try {
     if (!req.file) {
-      return res.status(400).json({ success: false, error: "No file uploaded" });
+      return res
+        .status(400)
+        .json({ success: false, error: "No file uploaded" });
     }
-    // ส่งชื่อไฟล์และ path กลับไป
-    res.json({
+
+    // ใช้ชื่อไฟล์ใหม่แบบ unique
+    const baseName = path
+      .basename(req.file.originalname, path.extname(req.file.originalname))
+      .replace(/\s+/g, "_");
+    const uniqueName = `${Date.now()}-${baseName}.webp`;
+    const filepath = path.join(uploadDir, uniqueName);
+
+    // Sharp: resize กว้างสุด 1600px และบีบอัดเป็น WebP
+    await sharp(req.file.buffer)
+      .resize({ width: 1600, withoutEnlargement: true })
+      .webp({ quality: 80 })
+      .toFile(filepath);
+
+    return res.json({
       success: true,
       message: "Upload successful",
-      filename: req.file.filename,
-      url: `/uploads/sites/${req.file.filename}`
+      filename: uniqueName,
+      url: `/uploads/sites/${uniqueName}`, // ✅ ส่ง url กลับไปใช้ตรง ๆ
     });
   } catch (err) {
     console.error("Upload error:", err);
