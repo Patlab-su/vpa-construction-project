@@ -12,6 +12,9 @@ RUN npm install
 # copy source code ทั้งหมดจาก Backend/api
 COPY api ./
 
+# ❗❗ บรรทัดนี้สำคัญ: คัดลอกไฟล์ .env จาก Host (Backend/) ไปที่ Container (/app) ❗❗
+COPY .env .env
+
 # สร้างโฟลเดอร์ uploads (กัน error ตอน container ยังไม่มีโฟลเดอร์นี้)
 RUN mkdir -p /app/uploads/sites
 

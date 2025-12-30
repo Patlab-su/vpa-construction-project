@@ -5,6 +5,8 @@ const path = require("path");
 const fs = require("fs");
 const sharp = require("sharp");
 
+// สมมติว่า logActivity อยู่ในโฟลเดอร์เดียวกัน (../middleware/logActivity)
+const { logActivity } = require("../middleware/logActivity"); 
 const router = express.Router();
 
 // โฟลเดอร์เก็บไฟล์ (sites)
@@ -36,6 +38,9 @@ const upload = multer({
 
 // API สำหรับอัปโหลดรูป (resize + บีบอัด + แปลงเป็น WebP)
 router.post("/site-image", upload.single("image"), async (req, res) => {
+  // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag นี้เพื่อบอก Audit Logger ให้ข้าม Log Fallback (API_CUD)
+  req._auditLogged = true; // <--- เพิ่มตรงนี้
+
   try {
     if (!req.file) {
       return res
@@ -56,11 +61,35 @@ router.post("/site-image", upload.single("image"), async (req, res) => {
       .webp({ quality: 80 })
       .toFile(filepath);
 
+    const fileUrl = `/uploads/sites/${uniqueName}`;
+
+    // -----------------------------------------------------------------
+    // บันทึก Log เมื่ออัปโหลดไฟล์สำเร็จ
+    // -----------------------------------------------------------------
+    const user = req.user || {};
+    
+    // ตรวจสอบว่ามีข้อมูลผู้ใช้งานหรือไม่
+    if (user.user_id) {
+        logActivity({
+            user_id: user.user_id,
+            username: user.username,
+            action: 'UPLOAD', // ใช้ action เป็น UPLOAD ตาม ACTION_STYLES ใน Frontend
+            subject: `อัปโหลดรูปภาพไซต์งาน: ${uniqueName}`, // 👈 ใช้ชื่อไฟล์ที่บันทึกแล้วเป็น Subject
+            detail: `API: POST /api/upload/site-image (ไฟล์เดิม: ${req.file.originalname})`, // 👈 ย้าย API Path ไป Detail
+            meta: { 
+                file: req.file.originalname, 
+                savedUrl: fileUrl 
+            }
+        });
+    }
+
+    // -----------------------------------------------------------------
+
     return res.json({
       success: true,
       message: "Upload successful",
       filename: uniqueName,
-      url: `/uploads/sites/${uniqueName}`, // ✅ ส่ง url กลับไปใช้ตรง ๆ
+      url: fileUrl, // ✅ ส่ง url กลับไปใช้ตรง ๆ
     });
   } catch (err) {
     console.error("Upload error:", err);

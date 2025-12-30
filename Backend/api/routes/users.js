@@ -3,14 +3,19 @@ const bcrypt = require('bcryptjs');
 const router = express.Router();
 const path = require('path');
 const multer = require('multer');
+const fs = require('fs'); // เพิ่ม fs สำหรับ cleanup
 
 const db = require('../config/database');
 const pool = db.pool || db;
 
+// ❗ ต้องแน่ใจว่าได้ import logActivity จาก Middleware ที่คุณได้แก้ไขไปแล้ว
+const { logActivity } = require('../middleware/logActivity'); 
+
 // 📂 config multer สำหรับ upload profile picture
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, path.join(__dirname, "../uploads/profiles"));
+    // ใช้ path.join แบบที่ถูกต้องสำหรับ Node environment
+    cb(null, path.join(process.cwd(), "uploads", "profiles"));
   },
   filename: (req, file, cb) => {
     const unique = Date.now() + "-" + Math.round(Math.random() * 1e9);
@@ -19,10 +24,10 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage });
 
-/**
- * GET /api/users
- * ดึง users ทั้งหมด (รองรับ filter + pagination)
- */
+// =================================================================
+// GET ROUTES (ไม่มีการเปลี่ยนแปลง Log เพราะไม่กระทบข้อมูล)
+// =================================================================
+
 router.get('/', async (req, res) => {
   try {
     const { role, active, page = 1, limit = 10 } = req.query;
@@ -70,9 +75,6 @@ router.get('/', async (req, res) => {
   }
 });
 
-/**
- * GET /api/users/:id
- */
 router.get('/:id', async (req, res) => {
   try {
     const { id } = req.params;
@@ -90,128 +92,208 @@ router.get('/:id', async (req, res) => {
   }
 });
 
+// =================================================================
+// POST / PUT / DELETE ROUTES (มีการเปลี่ยนแปลงข้อมูล จึงต้องบันทึก Log)
+// =================================================================
+
 /**
  * POST /api/users
  * สร้าง user ใหม่
  */
-router.post('/', async (req, res) => {
-  try {
-    const {
-      username,
-      password,
-      email,
-      phone,
-      role,
-      display_name,
-      first_name,
-      last_name,
-      nickname,
-      profile_picture,
-      is_active = true
-    } = req.body;
+router.post(
+  '/',
+  async (req, res) => {
+    // ❗❗ [การแก้ไข] ตั้งค่า Audit Log Flag ก่อนเริ่มทำงาน
+    req._auditLogged = true;
 
-    if (!username || !password || !email || !role) {
-      return res.status(400).json({ success: false, message: 'Missing required fields' });
-    }
+    try {
+      const creator = req.user || {};
+      
+      const {
+        username,
+        password,
+        email,
+        phone,
+        role,
+        display_name,
+        first_name,
+        last_name,
+        nickname,
+        profile_picture,
+        is_active = true
+      } = req.body;
 
-    const password_hash = await bcrypt.hash(password, 10);
+      if (!username || !password || !email || !role) {
+        return res.status(400).json({ success: false, message: 'Missing required fields' });
+      }
 
-    const result = await pool.query(`
-      INSERT INTO users (username, password_hash, email, phone, role, display_name,
-                         first_name, last_name, nickname, profile_picture, is_active)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-      RETURNING user_id, username, email, role, display_name, first_name, last_name, nickname, profile_picture, is_active, created_at
-    `, [
-      username,
-      password_hash,
-      email,
-      phone || null,
-      role,
-      display_name || null,
-      first_name || null,
-      last_name || null,
-      nickname || null,
-      profile_picture || null,
-      is_active
-    ]);
+      const password_hash = await bcrypt.hash(password, 10);
 
-    res.status(201).json({
-      success: true,
-      message: 'User created successfully',
-      data: result.rows[0]
-    });
-  } catch (error) {
-    console.error("❌ Create user error:", error);
-    if (error.code === '23505') {
-      res.status(400).json({ success: false, message: 'Username or email already exists' });
-    } else {
-      res.status(500).json({ success: false, message: 'Failed to create user', error: error.message });
+      const result = await pool.query(`
+        INSERT INTO users (username, password_hash, email, phone, role, display_name,
+                           first_name, last_name, nickname, profile_picture, is_active)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+        RETURNING user_id, username, email, role, display_name,
+                  first_name, last_name, nickname, profile_picture, is_active, created_at
+      `, [
+        username,
+        password_hash,
+        email,
+        phone || null,
+        role,
+        display_name || null,
+        first_name || null,
+        last_name || null,
+        nickname || null,
+        profile_picture || null,
+        is_active
+      ]);
+
+      const newUser = result.rows[0];
+
+      if (creator.user_id) {
+        logActivity({
+          user_id: creator.user_id,
+          username: creator.username,
+          action: 'CREATE',
+          subject: `เพิ่มผู้ใช้งาน: ${newUser.display_name || newUser.username}`, // 🚨 แก้ Subject
+          detail: `API: POST /api/users (ID: ${newUser.user_id}, Role: ${newUser.role})`, // 🚨 แก้ Detail
+          meta: { targetUserId: newUser.user_id }
+        });
+      }
+
+      res.status(201).json({
+        success: true,
+        message: 'User created successfully',
+        data: newUser
+      });
+    } catch (error) {
+      console.error("❌ Create user error:", error);
+      if (error.code === '23505') {
+        res.status(400).json({ success: false, message: 'Username or email already exists' });
+      } else {
+        res.status(500).json({ success: false, message: 'Failed to create user', error: error.message });
+      }
     }
   }
-});
+);
 
 /**
  * PUT /api/users/:id
  */
-router.put('/:id', upload.single("profile_picture"), async (req, res) => {
-  try {
-    const { id } = req.params;
-    const {
-      email,
-      phone,
-      display_name,
-      first_name,
-      last_name,
-      nickname,
-      is_active
-    } = req.body;
+router.put(
+  '/:id',
+  upload.single("profile_picture"),
+  async (req, res) => {
+    let fileCleanup = false;
+    // ❗❗ [การแก้ไข] ตั้งค่า Audit Log Flag ก่อนเริ่มทำงาน
+    req._auditLogged = true;
+    
+    try {
+      const editor = req.user || {};
+      const { id } = req.params;
 
-    const filePath = req.file ? `/uploads/profiles/${req.file.filename}` : null;
+      const {
+        email,
+        phone,
+        display_name,
+        first_name,
+        last_name,
+        nickname,
+        is_active,
+        role
+      } = req.body;
 
-    const result = await pool.query(`
-      UPDATE users SET
-        email = $1,
-        phone = $2,
-        display_name = $3,
-        first_name = $4,
-        last_name = $5,
-        nickname = $6,
-        is_active = $7,
-        profile_picture = COALESCE($8, profile_picture),
-        updated_at = CURRENT_TIMESTAMP
-      WHERE user_id = $9
-      RETURNING user_id, username, email, phone, display_name,
-                first_name, last_name, nickname, profile_picture,
-                is_active, updated_at
-    `, [email, phone, display_name, first_name, last_name, nickname, is_active, filePath, id]);
+      const filePath = req.file ? `/uploads/profiles/${req.file.filename}` : null;
+      if (req.file) fileCleanup = true;
 
-    if (!result.rows.length) return res.status(404).json({ success: false, message: 'User not found' });
-    res.json({ success: true, message: 'User updated successfully', data: result.rows[0] });
-  } catch (error) {
-    console.error("❌ Update user error:", error);
-    res.status(500).json({ success: false, message: 'Failed to update user', error: error.message });
+      const result = await pool.query(`
+        UPDATE users SET
+          email = $1,
+          phone = $2,
+          display_name = $3,
+          first_name = $4,
+          last_name = $5,
+          nickname = $6,
+          is_active = $7,
+          profile_picture = COALESCE($8, profile_picture),
+          role = COALESCE($9, role),
+          updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = $10
+        RETURNING user_id, username, display_name, role, updated_at
+      `, [email, phone, display_name, first_name, last_name, nickname, is_active, filePath, role, id]);
+
+      if (!result.rows.length) return res.status(404).json({ success: false, message: 'User not found' });
+
+      const updatedUser = result.rows[0];
+
+      if (editor.user_id) {
+        logActivity({
+          user_id: editor.user_id,
+          username: editor.username,
+          action: 'UPDATE',
+          subject: `แก้ไขข้อมูลผู้ใช้งาน: ${updatedUser.display_name || updatedUser.username}`, // 🚨 แก้ Subject
+          detail: `API: PUT /api/users/${id}`,
+          meta: { targetUserId: id }
+        });
+      }
+
+      res.json({ success: true, message: 'User updated successfully', data: updatedUser });
+    } catch (error) {
+      console.error("❌ Update user error:", error);
+      if (fileCleanup && req.file) {
+        fs.unlink(req.file.path, () => {});
+      }
+      res.status(500).json({ success: false, message: 'Failed to update user', error: error.message });
+    }
   }
-});
+);
 
 /**
  * DELETE /api/users/:id
  */
-router.delete('/:id', async (req, res) => {
-  try {
-    const { id } = req.params;
-    const result = await pool.query(`
-      UPDATE users SET is_active = false, updated_at = CURRENT_TIMESTAMP
-      WHERE user_id = $1 RETURNING user_id, username, is_active
-    `, [id]);
-    if (!result.rows.length) return res.status(404).json({ success: false, message: 'User not found' });
-    res.json({ success: true, message: 'User deleted successfully', data: result.rows[0] });
-  } catch (error) {
-    console.error("❌ Delete user error:", error);
-    res.status(500).json({ success: false, message: 'Failed to delete user', error: error.message });
-  }
-});
+router.delete(
+  '/:id',
+  async (req, res) => {
+    // ❗❗ [การแก้ไข] ตั้งค่า Audit Log Flag ก่อนเริ่มทำงาน
+    req._auditLogged = true;
+    
+    try {
+      const deleter = req.user || {};
+      const { id } = req.params;
 
-// 📂 static route
-router.use("/uploads/profiles", express.static("api/uploads/profiles"));
+      const userResult = await pool.query(
+        `SELECT username, display_name FROM users WHERE user_id = $1`,
+        [id]
+      );
+      const oldUser = userResult.rows[0];
+
+      // โค้ดเดิมมีการใช้ DELETE แต่เปลี่ยนเป็น UPDATE is_active = false
+      const result = await pool.query(`
+        UPDATE users SET is_active = false, updated_at = CURRENT_TIMESTAMP
+        WHERE user_id = $1 RETURNING user_id, username
+      `, [id]);
+
+      if (!result.rows.length) return res.status(404).json({ success: false, message: 'User not found' });
+
+      if (deleter.user_id) {
+        logActivity({
+          user_id: deleter.user_id,
+          username: deleter.username,
+          action: 'DELETE',
+          subject: `ปิดใช้งานบัญชี: ${oldUser.display_name || oldUser.username}`, // 🚨 แก้ Subject
+          detail: `API: DELETE /api/users/${id}`,
+          meta: { targetUserId: id }
+        });
+      }
+
+      res.json({ success: true, message: 'User deleted successfully', data: result.rows[0] });
+    } catch (error) {
+      console.error("❌ Delete user error:", error);
+      res.status(500).json({ success: false, message: 'Failed to delete user', error: error.message });
+    }
+  }
+);
+
 
 module.exports = router;

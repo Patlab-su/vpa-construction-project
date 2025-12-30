@@ -4,6 +4,7 @@ const router = express.Router();
 // ✅ รองรับทั้ง export แบบ default และแบบ { pool }
 const db = require('../config/database');
 const pool = db.pool || db;
+const reportController = require('../controllers/reportController');
 
 router.get('/expense-summary', async (_req, res) => {
   try {
@@ -51,5 +52,8 @@ router.get('/expense-type', async (_req, res) => {
     res.status(500).json({ success: false, message: 'Error loading expense type report', error: error.message });
   }
 });
+
+// Export endpoint for expense summary (Excel)
+router.get('/expense-summary-export', reportController.exportExpenseSummary);
 
 module.exports = router;

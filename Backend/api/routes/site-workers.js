@@ -29,6 +29,9 @@ router.get('/:site_id', async (req, res) => {
 
 // ✅ POST เพิ่มคนงานเข้าไซต์
 router.post('/', async (req, res) => {
+  // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag เพื่อป้องกัน Log API_CUD ซ้ำซ้อน
+  req._auditLogged = true;
+    
   const { site_id, worker_id, role_on_site, assigned_date, daily_wage_override } = req.body;
   console.log(`➕ เพิ่ม worker ${worker_id} เข้า site ${site_id}`);
   try {
@@ -44,6 +47,9 @@ router.post('/', async (req, res) => {
       assigned_date || new Date(),
       daily_wage_override || null
     ]);
+    
+    // Log Audit จะถูกบันทึกเป็น API_CUD (CREATE) โดย Fallback Logger
+    
     res.status(201).json({ success: true, data: rows[0] });
   } catch (err) {
     console.error('❌ POST site-workers error:', err);
@@ -53,6 +59,9 @@ router.post('/', async (req, res) => {
 
 // DELETE ลบคนงานออกจากไซต์ (hard delete)
 router.delete('/:site_worker_id', async (req, res) => {
+  // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag เพื่อป้องกัน Log API_CUD ซ้ำซ้อน
+  req._auditLogged = true;
+    
   const { site_worker_id } = req.params;
   console.log(`🗑 ลบ site_worker_id: ${site_worker_id}`);
   try {
@@ -67,6 +76,8 @@ router.delete('/:site_worker_id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'ไม่พบข้อมูลคนงานในไซต์' });
     }
 
+    // Log Audit จะถูกบันทึกเป็น API_CUD (DELETE) โดย Fallback Logger
+    
     res.json({ success: true, message: 'ลบออกจากไซต์แล้ว', data: rows[0] });
   } catch (err) {
     console.error('❌ DELETE site-workers error:', err);

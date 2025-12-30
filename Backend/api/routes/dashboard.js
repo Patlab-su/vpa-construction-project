@@ -13,7 +13,7 @@ router.get("/", verifyToken, async (req, res) => {
 
     const userId = req.user.user_id;
 
-    // ✅ ดึงข้อมูลผู้ใช้
+    // 1. ดึงข้อมูลผู้ใช้ (ไม่มีการเปลี่ยนแปลง)
     const userResult = await pool.query(
       `SELECT user_id, username, display_name, first_name, last_name, email, role
        FROM users
@@ -21,41 +21,45 @@ router.get("/", verifyToken, async (req, res) => {
       [userId]
     );
 
-    // ✅ ดึงข้อมูลไซต์ เพิ่ม map_link เข้าไป
+    // 2. ดึงข้อมูลไซต์งานทั้งหมด พร้อมคำนวณ Summary (Workers & Expenses)
+    // ใช้ LEFT JOIN เพื่อให้ดึงข้อมูล Site ได้ แม้ไม่มี Workers/Expenses
     const sitesResult = await pool.query(
-      `SELECT site_id, site_name, description, status, budget, site_address,
-              start_date, end_date, image_url, map_link
-       FROM sites
-       WHERE status != 'Cancelled'
-       ORDER BY site_id`
+      `
+      SELECT 
+        s.site_id, 
+        s.site_name, 
+        s.description, 
+        s.status, 
+        s.budget, 
+        s.site_address,
+        s.start_date, 
+        s.end_date, 
+        s.image_url, 
+        s.map_link,
+        
+        -- ✅ นับจำนวน Workers ที่ Active ในไซต์นี้
+        COUNT(DISTINCT sw.worker_id) AS total_workers,
+
+        -- ✅ คำนวณยอดรวมค่าใช้จ่ายที่ 'Approved' แล้ว
+        COALESCE(SUM(CASE WHEN e.status = 'Approved' THEN e.amount ELSE 0 END), 0) AS total_approved_expenses
+      
+      FROM sites s
+      LEFT JOIN site_workers sw ON s.site_id = sw.site_id
+      LEFT JOIN expenses e ON s.site_id = e.site_id
+      
+      WHERE s.status != 'Cancelled'
+      
+      GROUP BY s.site_id
+      ORDER BY s.site_id;
+      `
     );
 
-    const siteIds = sitesResult.rows.map(s => s.site_id);
-
-    let workers = [];
-    let expenses = [];
-
-    // ✅ ถ้ามี site_ids ค่อยไปดึงข้อมูลเพิ่มเติม
-    if (siteIds.length > 0) {
-      const workersResult = await pool.query(
-        `SELECT * FROM site_workers WHERE site_id = ANY($1)`,
-        [siteIds]
-      );
-
-      const expensesResult = await pool.query(
-        `SELECT * FROM expenses WHERE site_id = ANY($1)`,
-        [siteIds]
-      );
-
-      workers = workersResult.rows;
-      expenses = expensesResult.rows;
-    }
+    // 3. (ลบการดึง workers และ expenses แบบเต็มออกทั้งหมด)
 
     res.json({
       user: userResult.rows[0],
       sites: sitesResult.rows,
-      workers,
-      expenses
+      // ❌ ไม่ต้องส่ง workers, expenses แบบเต็ม
     });
 
   } catch (err) {

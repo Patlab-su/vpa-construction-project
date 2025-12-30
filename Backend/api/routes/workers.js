@@ -6,6 +6,9 @@ const router = express.Router();
 const db = require('../config/database');
 const pool = db.pool || db;
 
+// ❗ นำเข้า Log Activity
+const { logActivity } = require('../middleware/logActivity');
+
 /**
  * GET /api/workers
  * ดึงรายการพนักงานทั้งหมด (เฉพาะ Active)
@@ -61,7 +64,11 @@ router.get('/:id', async (req, res) => {
  * เพิ่มพนักงานใหม่
  */
 router.post('/', async (req, res) => {
+  // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag เพื่อป้องกัน Log API_CUD ซ้ำซ้อน
+  req._auditLogged = true;
+  
   try {
+    const creator = req.user || {}; // ผู้ที่สร้าง
     const { first_name, last_name, phone, position } = req.body;
 
     const idResult = await pool.query('SELECT MAX(worker_id) AS max_id FROM workers');
@@ -75,7 +82,21 @@ router.post('/', async (req, res) => {
       [employee_code, first_name, last_name, phone, position]
     );
 
-    res.status(201).json({ success: true, message: 'Worker created successfully', data: insertResult.rows[0] });
+    const newWorker = insertResult.rows[0];
+    
+    // ✅ บันทึก Log: สร้างพนักงานใหม่
+    if (creator.user_id) {
+        logActivity({
+            user_id: creator.user_id,
+            username: creator.username,
+            action: 'CREATE',
+            subject: `เพิ่มพนักงาน: ${newWorker.first_name} ${newWorker.last_name}`, // 🚨 แก้ Subject ให้สื่อความหมาย
+            detail: `API: POST /api/workers (${newWorker.employee_code})`, 
+            meta: { workerId: newWorker.worker_id, employeeCode: newWorker.employee_code }
+        });
+    }
+
+    res.status(201).json({ success: true, message: 'Worker created successfully', data: newWorker });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Failed to create worker', error: error.message });
   }
@@ -86,6 +107,10 @@ router.post('/', async (req, res) => {
  * แก้ไขข้อมูลพนักงาน
  */
 router.put('/:id', async (req, res) => {
+  // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag เพื่อป้องกัน Log API_CUD ซ้ำซ้อน
+  req._auditLogged = true;
+
+  const editor = req.user || {}; // ผู้ที่แก้ไข
   const { id } = req.params;
   const fields = req.body;
 
@@ -106,6 +131,10 @@ router.put('/:id', async (req, res) => {
   }
 
   try {
+    // ดึงชื่อพนักงานก่อนอัปเดตเพื่อใช้ใน Log
+    const oldWorkerResult = await pool.query(`SELECT first_name, last_name FROM workers WHERE worker_id = $1`, [id]);
+    const oldWorker = oldWorkerResult.rows[0];
+
     const setClause = Object.keys(updateData)
       .map((key, i) => `${key} = $${i + 1}`)
       .join(', ');
@@ -117,6 +146,22 @@ router.put('/:id', async (req, res) => {
       `UPDATE workers SET ${setClause}, updated_at = NOW() WHERE worker_id = $${values.length}`,
       values
     );
+
+    // ✅ บันทึก Log: แก้ไขข้อมูลพนักงาน
+    if (editor.user_id && oldWorker) {
+        // รายละเอียดการอัปเดตบางส่วน
+        const updatedFields = Object.keys(updateData).slice(0, 3).join(', ');
+        const details = updatedFields ? ` (อัปเดต: ${updatedFields})` : '';
+
+        logActivity({
+            user_id: editor.user_id,
+            username: editor.username,
+            action: 'UPDATE',
+            subject: `แก้ไขพนักงาน: ${oldWorker.first_name} ${oldWorker.last_name}`, // 🚨 แก้ Subject ให้สื่อความหมาย
+            detail: `API: PUT /api/workers/${id}${details}`, 
+            meta: { workerId: id, fieldsUpdated: Object.keys(updateData) }
+        });
+    }
 
     res.json({ success: true, message: 'Worker updated successfully' });
   } catch (err) {
@@ -130,13 +175,34 @@ router.put('/:id', async (req, res) => {
  * Soft delete → เปลี่ยนสถานะเป็น Inactive
  */
 router.delete('/:id', async (req, res) => {
+  // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag เพื่อป้องกัน Log API_CUD ซ้ำซ้อน
+  req._auditLogged = true;
+
+  const deleter = req.user || {}; // ผู้ที่ลบ/ปิดใช้งาน
   const { id } = req.params;
   try {
+    // ดึงชื่อพนักงานก่อนอัปเดตเพื่อใช้ใน Log
+    const oldWorkerResult = await pool.query(`SELECT first_name, last_name FROM workers WHERE worker_id = $1`, [id]);
+    const oldWorker = oldWorkerResult.rows[0];
+
     const result = await pool.query(
       `UPDATE workers SET status = 'Inactive', updated_at = NOW() WHERE worker_id = $1 RETURNING worker_id, status`,
       [id]
     );
     if (!result.rows.length) return res.status(404).json({ success: false, message: 'Worker not found' });
+    
+    // ✅ บันทึก Log: ปิดใช้งานพนักงาน
+    if (deleter.user_id && oldWorker) {
+        logActivity({
+            user_id: deleter.user_id,
+            username: deleter.username,
+            action: 'DELETE',
+            subject: `ปิดใช้งานพนักงาน: ${oldWorker.first_name} ${oldWorker.last_name}`, // 🚨 แก้ Subject ให้สื่อความหมาย
+            detail: `API: DELETE /api/workers/${id} (Status: Inactive)`, 
+            meta: { workerId: id, status: 'Inactive' }
+        });
+    }
+
     res.json({ success: true, message: 'Worker set to Inactive', data: result.rows[0] });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Failed to delete worker', error: error.message });
