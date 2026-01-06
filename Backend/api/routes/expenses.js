@@ -187,7 +187,8 @@ router.post(
         user_id: req.user.user_id,
         username: req.user.username,
         action: "CREATE",
-        subject: `ส่งบิล: ${expense_type} ${Number(amount).toLocaleString()} บาท`, 
+        // ✅ ปรับ Subject ให้อ่านง่าย
+        subject: `ส่งเบิกค่าใช้จ่าย: ${expense_type} (ยอดเงิน: ${Number(amount).toLocaleString()} บาท)`, 
         detail: `API: POST /api/expenses (ID: ${expense.expense_id})`,
         meta: {
           expenseId: expense.expense_id,
@@ -233,8 +234,9 @@ router.put('/:id/approve', verifyToken, allowRoles('Secretary', 'admin', 'ceo'),
       user_id: req.user.user_id,
       username: req.user.username,
       action: "UPDATE",
-      subject: `อนุมัติบิล ID: ${expenseId}`, 
-      detail: `API: PUT /api/expenses/${expenseId}/approve (รายการ: ${expense.expense_type})`,
+      // ✅ ปรับ Subject ให้อ่านง่าย (แสดงชื่อรายการ แทน ID ล้วนๆ)
+      subject: `อนุมัติรายการ: ${expense.expense_type} (ยอดเงิน: ${Number(expense.amount).toLocaleString()} บาท)`, 
+      detail: `API: PUT /api/expenses/${expenseId}/approve (ID: ${expenseId})`,
       meta: {
         expenseId,
         status: 'Approved'
@@ -274,15 +276,15 @@ router.put('/:id/reject', verifyToken, allowRoles('Secretary', 'admin', 'ceo'), 
       user_id: req.user.user_id,
       username: req.user.username,
       action: "UPDATE",
-      subject: `ปฏิเสธบิล ID: ${expenseId}`, 
-      detail: `API: PUT /api/expenses/${expenseId}/reject (เหตุผล: ${reason || 'ไม่ระบุ'})`,
+      // ✅ ปรับ Subject ให้อ่านง่าย
+      subject: `ปฏิเสธรายการ: ${expense.expense_type} (เหตุผล: ${reason || 'ไม่ระบุ'})`, 
+      detail: `API: PUT /api/expenses/${expenseId}/reject`,
       meta: {
         expenseId,
         status: 'Rejected',
         reason
       }
     });
-
 
     res.json({ success: true, data: expense });
   } catch (error) {

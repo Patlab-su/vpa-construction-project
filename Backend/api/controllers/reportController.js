@@ -1,5 +1,6 @@
 const { pool } = require("../config/database");
 const ExcelJS = require("exceljs");
+const { logActivity } = require('../middleware/logActivity'); // ✅ 1. Import logActivity
 
 exports.exportExpenseSummary = async (req, res) => {
   try {
@@ -18,8 +19,6 @@ exports.exportExpenseSummary = async (req, res) => {
       LEFT JOIN users u ON e.requested_by = u.user_id 
       WHERE e.status = 'Approved' 
     `;
-    // 👆 จุดที่แก้ 1: เปลี่ยน user_id เป็น requested_by (ตาม DB)
-    // 👆 จุดที่แก้ 2: เปลี่ยน 'APPROVED' เป็น 'Approved' (ให้ตรงกับ enum ใน DB)
 
     const queryParams = [];
     let paramIndex = 1;
@@ -47,6 +46,19 @@ exports.exportExpenseSummary = async (req, res) => {
     const result = await pool.query(query, queryParams);
     const expenses = result.rows;
 
+    // ✅ 2. บันทึก Log ว่าใครเข้ามาโหลดรายงาน 
+    if (req.user) {
+        await logActivity({
+            user_id: req.user.user_id,
+            username: req.user.username,
+            action: "EXPORT",
+            subject: "ดาวน์โหลดรายงานสรุปค่าใช้จ่าย (Excel)",
+            detail: `Filter: Site=${site_id || 'All'}, Date=${start_date || '-'} to ${end_date || '-'}`,
+            meta: { resultCount: expenses.length }
+        });
+    }
+
+    // --- เริ่มสร้าง Excel ---
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet("Expense Summary");
 
@@ -56,10 +68,13 @@ exports.exportExpenseSummary = async (req, res) => {
       { header: "รายการ", key: "description", width: 30 },
       { header: "ประเภท", key: "type", width: 15 },
       { header: "ผู้เบิก", key: "requester", width: 15 },
-      { header: "จำนวนเงิน", key: "amount", width: 15 },
+
+      { header: "จำนวนเงิน", key: "amount", width: 15, style: { numFmt: '#,##0.00' } }, 
     ];
     
+    // จัด Style Header
     worksheet.getRow(1).font = { bold: true };
+    worksheet.getRow(1).alignment = { vertical: 'middle', horizontal: 'center' };
 
     const TYPE_LABEL = {
       Materials: "ค่าวัสดุก่อสร้าง",
@@ -73,7 +88,7 @@ exports.exportExpenseSummary = async (req, res) => {
     let totalAmount = 0;
     expenses.forEach((row) => {
       worksheet.addRow({
-        date: new Date(row.expense_date).toLocaleDateString("th-TH"),
+        date: new Date(row.expense_date), // ส่งไปเป็น Date Object ดีกว่า String เพื่อให้ Excel กรองวันที่ต่อได้
         site: row.site_name,
         description: row.description,
         type: TYPE_LABEL[row.expense_type] || row.expense_type,
@@ -84,8 +99,14 @@ exports.exportExpenseSummary = async (req, res) => {
     });
 
     worksheet.addRow({});
-    const totalRow = worksheet.addRow({ description: "รวมสุทธิ", amount: totalAmount });
+    const totalRow = worksheet.addRow({ 
+        description: "รวมสุทธิ", 
+        amount: totalAmount 
+    });
+    
+    // จัด Style แถวรวมยอด
     totalRow.font = { bold: true, color: { argb: 'FF0000' } };
+    totalRow.getCell('amount').numFmt = '#,##0.00'; // Format ตัวเลขแถวสุดท้าย
 
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Disposition", `attachment; filename=Expense_Summary_${Date.now()}.xlsx`);
