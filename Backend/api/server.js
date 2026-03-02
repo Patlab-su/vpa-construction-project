@@ -57,6 +57,7 @@ app.use("/api/users", require("./routes/users"));
 app.use("/api/sites", require("./routes/sites"));
 app.use("/api/workers", require("./routes/workers"));
 app.use("/api/expenses", require("./routes/expenses"));
+app.use("/api/incomes", require("./routes/incomes")); // ✅ เพิ่ม Route สำหรับรายรับตรงนี้
 app.use("/api/site-workers", require("./routes/site-workers"));
 app.use("/api/upload", require("./routes/upload")); 
 

@@ -2,20 +2,18 @@
 const express = require('express');
 const router = express.Router();
 
+// ✅ รองรับทั้ง export แบบ default และแบบ { pool }
 const db = require('../config/database');
 const pool = db.pool || db;
 
-// ✅ 1. ต้อง Import verifyToken เพื่อให้รู้จัก req.user
-const verifyToken = require('../middleware/auth'); 
-
-// ✅ 2. Import Log Activity
+// ❗ นำเข้า Log Activity
 const { logActivity } = require('../middleware/logActivity');
 
 /**
  * GET /api/workers
  * ดึงรายการพนักงานทั้งหมด (เฉพาะ Active)
  */
-router.get('/', verifyToken, async (req, res) => {
+router.get('/', async (req, res) => {
   try {
     const { rows } = await pool.query(`
       SELECT
@@ -45,8 +43,9 @@ router.get('/', verifyToken, async (req, res) => {
 
 /**
  * GET /api/workers/:id
+ * ดึงข้อมูลพนักงานตาม worker_id (เฉพาะ Active)
  */
-router.get('/:id', verifyToken, async (req, res) => {
+router.get('/:id', async (req, res) => {
   const { id } = req.params;
   try {
     const { rows } = await pool.query(
@@ -64,11 +63,12 @@ router.get('/:id', verifyToken, async (req, res) => {
  * POST /api/workers
  * เพิ่มพนักงานใหม่
  */
-router.post('/', verifyToken, async (req, res) => {
-  // ✅ ป้องกัน Log อัตโนมัติทำงานซ้ำ
+router.post('/', async (req, res) => {
+  // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag เพื่อป้องกัน Log API_CUD ซ้ำซ้อน
   req._auditLogged = true;
   
   try {
+    const creator = req.user || {}; // ผู้ที่สร้าง
     const { first_name, last_name, phone, position } = req.body;
 
     const idResult = await pool.query('SELECT MAX(worker_id) AS max_id FROM workers');
@@ -84,22 +84,20 @@ router.post('/', verifyToken, async (req, res) => {
 
     const newWorker = insertResult.rows[0];
     
-    // ✅ Log: แบบ Human Readable
-    if (req.user) {
-        await logActivity({
-            user_id: req.user.user_id,
-            username: req.user.username,
+    // ✅ บันทึก Log: สร้างพนักงานใหม่
+    if (creator.user_id) {
+        logActivity({
+            user_id: creator.user_id,
+            username: creator.username,
             action: 'CREATE',
-            // 🚨 แก้ไข: ตัด (EMP...) ออก เหลือแค่ชื่อ-นามสกุล
-            subject: `เพิ่มพนักงาน: ${newWorker.first_name} ${newWorker.last_name}`, 
-            detail: `รหัสพนักงาน: ${newWorker.employee_code}, ตำแหน่ง: ${position}`, 
+            subject: `เพิ่มพนักงาน: ${newWorker.first_name} ${newWorker.last_name}`, // 🚨 แก้ Subject ให้สื่อความหมาย
+            detail: `API: POST /api/workers (${newWorker.employee_code})`, 
             meta: { workerId: newWorker.worker_id, employeeCode: newWorker.employee_code }
         });
     }
 
     res.status(201).json({ success: true, message: 'Worker created successfully', data: newWorker });
   } catch (error) {
-    console.error(error);
     res.status(500).json({ success: false, message: 'Failed to create worker', error: error.message });
   }
 });
@@ -108,10 +106,11 @@ router.post('/', verifyToken, async (req, res) => {
  * PUT /api/workers/:id
  * แก้ไขข้อมูลพนักงาน
  */
-router.put('/:id', verifyToken, async (req, res) => {
-  // ✅ ป้องกัน Log อัตโนมัติทำงานซ้ำ
+router.put('/:id', async (req, res) => {
+  // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag เพื่อป้องกัน Log API_CUD ซ้ำซ้อน
   req._auditLogged = true;
 
+  const editor = req.user || {}; // ผู้ที่แก้ไข
   const { id } = req.params;
   const fields = req.body;
 
@@ -132,8 +131,8 @@ router.put('/:id', verifyToken, async (req, res) => {
   }
 
   try {
-    // ดึงข้อมูลเก่ามาเก็บไว้ก่อน update (เพื่อเอาชื่อไปใส่ใน Log)
-    const oldWorkerResult = await pool.query(`SELECT first_name, last_name, employee_code FROM workers WHERE worker_id = $1`, [id]);
+    // ดึงชื่อพนักงานก่อนอัปเดตเพื่อใช้ใน Log
+    const oldWorkerResult = await pool.query(`SELECT first_name, last_name FROM workers WHERE worker_id = $1`, [id]);
     const oldWorker = oldWorkerResult.rows[0];
 
     const setClause = Object.keys(updateData)
@@ -148,17 +147,18 @@ router.put('/:id', verifyToken, async (req, res) => {
       values
     );
 
-    // ✅ Log: แบบ Human Readable
-    if (req.user && oldWorker) {
-        const updatedFields = Object.keys(updateData).join(', ');
-        
-        await logActivity({
-            user_id: req.user.user_id,
-            username: req.user.username,
+    // ✅ บันทึก Log: แก้ไขข้อมูลพนักงาน
+    if (editor.user_id && oldWorker) {
+        // รายละเอียดการอัปเดตบางส่วน
+        const updatedFields = Object.keys(updateData).slice(0, 3).join(', ');
+        const details = updatedFields ? ` (อัปเดต: ${updatedFields})` : '';
+
+        logActivity({
+            user_id: editor.user_id,
+            username: editor.username,
             action: 'UPDATE',
-            // Subject: แก้ไขข้อมูลพนักงาน: สมชาย ใจดี
-            subject: `แก้ไขข้อมูลพนักงาน: ${oldWorker.first_name} ${oldWorker.last_name}`, 
-            detail: `แก้ไขข้อมูล: ${updatedFields}`, 
+            subject: `แก้ไขพนักงาน: ${oldWorker.first_name} ${oldWorker.last_name}`, // 🚨 แก้ Subject ให้สื่อความหมาย
+            detail: `API: PUT /api/workers/${id}${details}`, 
             meta: { workerId: id, fieldsUpdated: Object.keys(updateData) }
         });
     }
@@ -172,15 +172,17 @@ router.put('/:id', verifyToken, async (req, res) => {
 
 /**
  * DELETE /api/workers/:id
- * Soft delete
+ * Soft delete → เปลี่ยนสถานะเป็น Inactive
  */
-router.delete('/:id', verifyToken, async (req, res) => {
-  // ✅ ป้องกัน Log อัตโนมัติทำงานซ้ำ
+router.delete('/:id', async (req, res) => {
+  // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag เพื่อป้องกัน Log API_CUD ซ้ำซ้อน
   req._auditLogged = true;
 
+  const deleter = req.user || {}; // ผู้ที่ลบ/ปิดใช้งาน
   const { id } = req.params;
   try {
-    const oldWorkerResult = await pool.query(`SELECT first_name, last_name, employee_code FROM workers WHERE worker_id = $1`, [id]);
+    // ดึงชื่อพนักงานก่อนอัปเดตเพื่อใช้ใน Log
+    const oldWorkerResult = await pool.query(`SELECT first_name, last_name FROM workers WHERE worker_id = $1`, [id]);
     const oldWorker = oldWorkerResult.rows[0];
 
     const result = await pool.query(
@@ -189,15 +191,14 @@ router.delete('/:id', verifyToken, async (req, res) => {
     );
     if (!result.rows.length) return res.status(404).json({ success: false, message: 'Worker not found' });
     
-    // ✅ Log: แบบ Human Readable
-    if (req.user && oldWorker) {
-        await logActivity({
-            user_id: req.user.user_id,
-            username: req.user.username,
+    // ✅ บันทึก Log: ปิดใช้งานพนักงาน
+    if (deleter.user_id && oldWorker) {
+        logActivity({
+            user_id: deleter.user_id,
+            username: deleter.username,
             action: 'DELETE',
-            // Subject: ปิดใช้งานพนักงาน: สมชาย ใจดี
-            subject: `ลบพนักงาน: ${oldWorker.first_name} ${oldWorker.last_name}`,
-            detail: `สถานะเปลี่ยนเป็น Inactive (รหัส: ${oldWorker.employee_code})`, 
+            subject: `ปิดใช้งานพนักงาน: ${oldWorker.first_name} ${oldWorker.last_name}`, // 🚨 แก้ Subject ให้สื่อความหมาย
+            detail: `API: DELETE /api/workers/${id} (Status: Inactive)`, 
             meta: { workerId: id, status: 'Inactive' }
         });
     }

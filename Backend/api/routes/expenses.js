@@ -1,4 +1,3 @@
-// Backend/api/routes/expenses.js
 const express = require('express');
 const router = express.Router();
 const db = require('../config/database');
@@ -7,7 +6,7 @@ const verifyToken = require('../middleware/auth');
 const { allowRoles } = require('../middleware/role');
 const multer = require('multer');
 const path = require('path');
-const fs = require('fs'); // Import fs สำหรับ cleanup
+const fs = require('fs');
 const { logActivity } = require('../middleware/logActivity');
 
 // config multer
@@ -29,38 +28,54 @@ const upload = multer({ storage });
 
 /**
  * GET /api/expenses/summary
- * ✅ แก้ปัญหา 404 โดยการใส่เส้นทางนี้กลับเข้าไป
+ * ✅ FIXED: Removed strict site_id check to allow "All Sites"
  */
 router.get('/summary', verifyToken, async (req, res) => {
   try {
     const { site_id, start_date, end_date } = req.query;
-    if (!site_id) return res.status(400).json({ success: false, message: 'Missing site_id' });
 
-    let conditions = [`site_id = $1`, `status = 'Approved'`];
-    let params = [site_id];
-    let i = 2;
-    if (start_date) { conditions.push(`expense_date >= $${i++}`); params.push(start_date); }
-    if (end_date) { conditions.push(`expense_date <= $${i++}`); params.push(end_date); }
+    // 1. Start with base query (Approved only)
+    let query = `
+      SELECT expense_type, SUM(amount) AS total_amount
+      FROM expenses
+      WHERE status = 'Approved'
+    `;
+    
+    // 2. Prepare params array
+    const params = [];
+    let i = 1;
 
-    const { rows } = await pool.query(
-      `SELECT expense_type, SUM(amount) AS total_amount
-       FROM expenses
-       WHERE ${conditions.join(" AND ")}
-       GROUP BY expense_type
-       ORDER BY total_amount DESC;`,
-      params
-    );
+    // 3. Dynamic Filtering
+    // Only filter by site if site_id is provided AND it is not "all"
+    if (site_id && site_id !== 'all') {
+      query += ` AND site_id = $${i++}`;
+      params.push(site_id);
+    }
+
+    if (start_date) { 
+        query += ` AND expense_date >= $${i++}`; 
+        params.push(start_date); 
+    }
+    if (end_date) { 
+        query += ` AND expense_date <= $${i++}`; 
+        params.push(end_date); 
+    }
+
+    // 4. Grouping
+    query += ` GROUP BY expense_type ORDER BY total_amount DESC`;
+
+    const { rows } = await pool.query(query, params);
 
     res.json({ success: true, data: rows });
   } catch (error) {
-    console.error(error);
+    console.error("Summary Error:", error);
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
 /**
  * GET /api/expenses
- * ✅ เพิ่ม join users + sites เพื่อดึงชื่อผู้สร้าง/อนุมัติ
+ * ✅ Existing logic maintained
  */
 router.get('/', verifyToken, async (req, res) => {
   try {
@@ -69,7 +84,7 @@ router.get('/', verifyToken, async (req, res) => {
     const params = [];
     let i = 1;
 
-    if (site_id) {
+    if (site_id && site_id !== 'all') {
       cond.push(`e.site_id = $${i++}`);
       params.push(site_id);
     }
@@ -117,7 +132,7 @@ router.get('/', verifyToken, async (req, res) => {
 });
 
 /**
- * ✅ GET /api/expenses/:id/logs
+ * GET /api/expenses/:id/logs
  */
 router.get('/:id/logs', verifyToken, async (req, res) => {
   try {
@@ -153,7 +168,7 @@ router.get('/:id', verifyToken, async (req, res) => {
 });
 
 /**
- * POST /api/expenses (ส่งบิล/ค่าใช้จ่ายเข้าระบบ)
+ * POST /api/expenses
  */
 router.post(
   '/',
@@ -162,7 +177,6 @@ router.post(
   upload.single("receipt_image"),
   async (req, res) => {
     let fileCleanup = false;
-    // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag เพื่อป้องกัน Log API_CUD ซ้ำซ้อน
     req._auditLogged = true; 
     
     try {
@@ -182,20 +196,13 @@ router.post(
 
       const expense = result.rows[0];
 
-      // บันทึก Log: ส่งข้อมูลบิลเข้าระบบ (Log ละเอียด)
       await logActivity({
         user_id: req.user.user_id,
         username: req.user.username,
         action: "CREATE",
-        // ✅ ปรับ Subject ให้อ่านง่าย
-        subject: `ส่งเบิกค่าใช้จ่าย: ${expense_type} (ยอดเงิน: ${Number(amount).toLocaleString()} บาท)`, 
+        subject: `ส่งบิล: ${expense_type} ${Number(amount).toLocaleString()} บาท`, 
         detail: `API: POST /api/expenses (ID: ${expense.expense_id})`,
-        meta: {
-          expenseId: expense.expense_id,
-          expense_type,
-          amount,
-          site_id,
-        }
+        meta: { expenseId: expense.expense_id, expense_type, amount, site_id }
       });
       
       if (fileCleanup && req.file) fileCleanup = false;
@@ -210,10 +217,9 @@ router.post(
 );
 
 /**
- * PUT /api/expenses/:id/approve (อนุมัติบิล)
+ * PUT /api/expenses/:id/approve
  */
-router.put('/:id/approve', verifyToken, allowRoles('Secretary', 'admin', 'ceo'), async (req, res) => {
-  // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag เพื่อป้องกัน Log API_CUD ซ้ำซ้อน
+router.put('/:id/approve', verifyToken, allowRoles('Secretary', 'admin', 'CEO'), async (req, res) => {
   req._auditLogged = true;
 
   try {
@@ -229,18 +235,13 @@ router.put('/:id/approve', verifyToken, allowRoles('Secretary', 'admin', 'ceo'),
 
     const expense = result.rows[0];
     
-    // บันทึก Log: อนุมัติบิล (Log ละเอียด)
     await logActivity({
       user_id: req.user.user_id,
       username: req.user.username,
       action: "UPDATE",
-      // ✅ ปรับ Subject ให้อ่านง่าย (แสดงชื่อรายการ แทน ID ล้วนๆ)
-      subject: `อนุมัติรายการ: ${expense.expense_type} (ยอดเงิน: ${Number(expense.amount).toLocaleString()} บาท)`, 
-      detail: `API: PUT /api/expenses/${expenseId}/approve (ID: ${expenseId})`,
-      meta: {
-        expenseId,
-        status: 'Approved'
-      }
+      subject: `อนุมัติบิล ID: ${expenseId}`, 
+      detail: `API: PUT /api/expenses/${expenseId}/approve (รายการ: ${expense.expense_type})`,
+      meta: { expenseId, status: 'Approved' }
     });
 
     res.json({ success: true, data: expense });
@@ -251,10 +252,9 @@ router.put('/:id/approve', verifyToken, allowRoles('Secretary', 'admin', 'ceo'),
 });
 
 /**
- * PUT /api/expenses/:id/reject (ปฏิเสธบิล)
+ * PUT /api/expenses/:id/reject
  */
-router.put('/:id/reject', verifyToken, allowRoles('Secretary', 'admin', 'ceo'), async (req, res) => {
-  // ❗❗ [การแก้ไขสำคัญ] ตั้งค่า Flag เพื่อป้องกัน Log API_CUD ซ้ำซ้อน
+router.put('/:id/reject', verifyToken, allowRoles('Secretary', 'admin', 'CEO'), async (req, res) => {
   req._auditLogged = true;
   
   try {
@@ -271,19 +271,13 @@ router.put('/:id/reject', verifyToken, allowRoles('Secretary', 'admin', 'ceo'), 
 
     const expense = result.rows[0];
     
-    // บันทึก Log: ปฏิเสธบิล (Log ละเอียด)
     await logActivity({
       user_id: req.user.user_id,
       username: req.user.username,
       action: "UPDATE",
-      // ✅ ปรับ Subject ให้อ่านง่าย
-      subject: `ปฏิเสธรายการ: ${expense.expense_type} (เหตุผล: ${reason || 'ไม่ระบุ'})`, 
-      detail: `API: PUT /api/expenses/${expenseId}/reject`,
-      meta: {
-        expenseId,
-        status: 'Rejected',
-        reason
-      }
+      subject: `ปฏิเสธบิล ID: ${expenseId}`, 
+      detail: `API: PUT /api/expenses/${expenseId}/reject (เหตุผล: ${reason || 'ไม่ระบุ'})`,
+      meta: { expenseId, status: 'Rejected', reason }
     });
 
     res.json({ success: true, data: expense });
@@ -293,7 +287,7 @@ router.put('/:id/reject', verifyToken, allowRoles('Secretary', 'admin', 'ceo'), 
   }
 });
 
-// ✅ Static route สำหรับโหลดไฟล์
+// Serve static files
 router.use("/uploads/receipts", express.static("api/uploads/receipts"));
 
 module.exports = router;

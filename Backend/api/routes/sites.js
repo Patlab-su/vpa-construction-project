@@ -1,4 +1,3 @@
-// routes/sites.js
 const express = require("express");
 const router = express.Router();
 const path = require("path");
@@ -14,7 +13,9 @@ const { logActivity } = require("../middleware/logActivity");
  * Upload config
  * --------------------------- */
 const uploadDir = path.join(process.cwd(), "uploads", "sites");
-fs.mkdirSync(uploadDir, { recursive: true });
+if (!fs.existsSync(uploadDir)) {
+  fs.mkdirSync(uploadDir, { recursive: true });
+}
 
 const storage = multer.diskStorage({
   destination: (_, __, cb) => cb(null, uploadDir),
@@ -60,11 +61,30 @@ const normDate = (s) => {
 };
 
 // =================================================================
-// GET ROUTES (ไม่มีการเปลี่ยนแปลงข้อมูล จึงไม่บันทึก Log)
+// GET ROUTES
 // =================================================================
 
 /** ---------------------------
- * GET /api/sites
+ * GET /api/sites/history (ดึงประวัติไซต์งานที่จบไปแล้ว)
+ * ✅ ต้องวางไว้ก่อน /:id เสมอ
+ * --------------------------- */
+router.get('/history', verifyToken, async (req, res) => {
+  try {
+    // เลือกสถานะที่เป็นอดีต เช่น Completed, Cancelled, On Hold
+    const { rows } = await pool.query(`
+      SELECT * FROM sites 
+      WHERE status IN ('Completed', 'Cancelled', 'On Hold')
+      ORDER BY updated_at DESC
+    `);
+    res.json({ success: true, data: rows });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/** ---------------------------
+ * GET /api/sites (ดึงรายการไซต์งานทั้งหมด)
  * --------------------------- */
 router.get("/", verifyToken, async (_req, res) => {
   try {
@@ -84,7 +104,7 @@ router.get("/", verifyToken, async (_req, res) => {
 });
 
 /** ---------------------------
- * GET /api/sites/:id
+ * GET /api/sites/:id (ดึงรายละเอียดไซต์งานรายตัว)
  * --------------------------- */
 router.get("/:id", verifyToken, async (req, res) => {
   try {
@@ -103,7 +123,7 @@ router.get("/:id", verifyToken, async (req, res) => {
 });
 
 /** ---------------------------
- * GET latest progress
+ * GET /api/sites/:id/progress (ดึงความคืบหน้าล่าสุด)
  * --------------------------- */
 router.get("/:id/progress", verifyToken, async (req, res) => {
   try {
@@ -144,9 +164,8 @@ router.get("/:id/progress", verifyToken, async (req, res) => {
 });
 
 // =================================================================
-// POST / PUT / DELETE ROUTES (มีการเปลี่ยนแปลงข้อมูล จึงต้องบันทึก Log)
+// POST / PUT / DELETE ROUTES (มีการเปลี่ยนแปลงข้อมูล)
 // =================================================================
-
 
 /** ---------------------------
  * POST /api/sites/:id/progress (อัปเดตความคืบหน้า)
@@ -154,15 +173,15 @@ router.get("/:id/progress", verifyToken, async (req, res) => {
 router.post(
   "/:id/progress",
   verifyToken,
-  allowRoles("staff", "foreman", "secretary", "admin", "ceo"),
+  allowRoles("Foreman", "Secretary", "admin", "CEO"),
   async (req, res) => {
-    // ❗❗ ตำแหน่งที่แนะนำ: ตั้งค่าก่อน try/catch
+    // Flag เพื่อป้องกัน Log ซ้ำซ้อนจาก Middleware อื่น
     req._auditLogged = true; 
     
     try {
       const siteId = req.params.id;
 
-      // 🚨 NEW: ดึงชื่อไซต์งานมาก่อน Log
+      // 1. ดึงชื่อไซต์งานมาก่อน เพื่อใช้ในการ Log
       const siteResult = await pool.query(
           `SELECT site_name FROM sites WHERE site_id = $1`, 
           [siteId]
@@ -174,17 +193,16 @@ router.post(
         structure,
         electrical,
         plumbing,
-        image_url // frontend ส่งมาตรงนี้
+        image_url // frontend ส่ง URL รูปมาตรงนี้
       } = req.body;
 
       const normalizedOverall = parseNum(overall);
       const normalizedStructure = parseNum(structure);
       const normalizedElectrical = parseNum(electrical);
       const normalizedPlumbing = parseNum(plumbing);
-
       const finalImageUrl = toNullable(image_url);
 
-      // INSERT progress log
+      // 2. INSERT progress log ลง DB
       await pool.query(
         `INSERT INTO site_progress_updates
          (site_id, overall, structure, electrical, plumbing, image_url, updated_by)
@@ -200,24 +218,24 @@ router.post(
         ]
       );
       
+      // 3. เตรียมข้อความสำหรับ Log Activity
       const updateDetails = [];
-      if (finalImageUrl) updateDetails.push("อัปโหลดรูปภาพไซต์งาน");
+      if (finalImageUrl) updateDetails.push("อัปโหลดรูปภาพความคืบหน้า");
       if (normalizedOverall !== null) updateDetails.push(`ความคืบหน้ารวม ${normalizedOverall}%`);
 
-      // 🚨 การแก้ไข Subject: ใช้ชื่อไซต์แทน ID
-      const logSubject = `อัปเดตความคืบหน้าไซต์งาน: ${siteName} (${updateDetails.join(', ') || 'ไม่มีรายละเอียดเพิ่มเติม'})`;
+      const logSubject = `อัปเดตความคืบหน้าไซต์งาน: ${siteName}`;
 
-      // บันทึก Log: อัปเดตความคืบหน้า
+      // 4. บันทึก Log Activity (ใช้ฟังก์ชันกลาง)
       logActivity({
         user_id: req.user.user_id,
         username: req.user.username,
         action: 'UPDATE',
         subject: logSubject, 
-        detail: `API: POST /api/sites/${siteId}/progress`,
+        detail: `รายละเอียด: ${updateDetails.join(', ') || 'ไม่มีรายละเอียดเพิ่มเติม'}`,
         meta: { siteId, updateDetails: updateDetails.join(', ') }
       });
       
-      // Update site image if provided
+      // 5. อัปเดตรูปปกของไซต์งาน (ถ้ามีการส่งรูปมา)
       if (finalImageUrl) {
         await pool.query(
           `UPDATE sites 
@@ -236,16 +254,15 @@ router.post(
 );
 
 /** ---------------------------
- * POST /api/sites (สร้างไซต์งาน)
+ * POST /api/sites (สร้างไซต์งานใหม่)
  * --------------------------- */
 router.post(
   "/",
   verifyToken,
-  allowRoles("admin", "ceo"),
+  allowRoles("admin", "CEO"),
   upload.single("image"),
   async (req, res) => {
     let fileCleanup = false;
-    // ❗❗ ตำแหน่งที่แนะนำ: ตั้งค่าก่อน try/catch
     req._auditLogged = true;
     
     try {
@@ -270,7 +287,7 @@ router.post(
         ? `/uploads/sites/${req.file.filename}`
         : toNullable(image_url);
       
-      if(req.file) fileCleanup = true; // เตรียมลบไฟล์ถ้ามี error
+      if(req.file) fileCleanup = true;
 
       const sql = `
         INSERT INTO sites (
@@ -302,16 +319,13 @@ router.post(
       const { rows } = await pool.query(sql, values);
       const newSite = rows[0];
       
-      // 🚨 การแก้ไข Subject: ใช้ชื่อไซต์อย่างเดียว
-      const logSubject = `เพิ่มรายละเอียดไซต์งานใหม่: ${newSite.site_name}`;
-
       // บันทึก Log: สร้างไซต์งาน
       logActivity({
         user_id: req.user.user_id,
         username: req.user.username,
         action: 'CREATE',
-        subject: logSubject, 
-        detail: `API: POST /api/sites`,
+        subject: `สร้างไซต์งานใหม่: ${newSite.site_name}`, 
+        detail: `งบประมาณ: ${Number(newSite.budget || 0).toLocaleString()} บาท, สถานะ: ${newSite.status}`,
         meta: { siteId: newSite.site_id, siteName: newSite.site_name }
       });
       
@@ -330,11 +344,10 @@ router.post(
 router.put(
   "/:id",
   verifyToken,
-  allowRoles("admin", "ceo"),
+  allowRoles("admin", "CEO"),
   upload.single("image"),
   async (req, res) => {
     let fileCleanup = false;
-    // ❗❗ ตำแหน่งที่แนะนำ: ตั้งค่าก่อน try/catch
     req._auditLogged = true;
     
     try {
@@ -357,7 +370,7 @@ router.put(
         ? `/uploads/sites/${req.file.filename}`
         : toNullable(image_url);
       
-      if(req.file) fileCleanup = true; // เตรียมลบไฟล์ถ้ามี error
+      if(req.file) fileCleanup = true;
 
       const sql = `
         UPDATE sites SET
@@ -399,16 +412,13 @@ router.put(
 
       const updatedSite = rows[0];
       
-      // 🚨 การแก้ไข Subject: ใช้ชื่อไซต์อย่างเดียว
-      const logSubject = `แก้ไขรายละเอียดไซต์งาน: ${updatedSite.site_name}`;
-
       // บันทึก Log: แก้ไขไซต์งาน
       logActivity({
         user_id: req.user.user_id,
         username: req.user.username,
         action: 'UPDATE',
-        subject: logSubject, 
-        detail: `API: PUT /api/sites/${siteId}`,
+        subject: `แก้ไขรายละเอียดไซต์งาน: ${updatedSite.site_name}`, 
+        detail: `สถานะปัจจุบัน: ${updatedSite.status}`,
         meta: { siteId: siteId, siteName: updatedSite.site_name }
       });
       
@@ -424,8 +434,7 @@ router.put(
 /** ---------------------------
  * DELETE /api/sites/:id (ลบไซต์งาน)
  * --------------------------- */
-router.delete("/:id", verifyToken, allowRoles("admin", "ceo"), async (req, res) => {
-  // ❗❗ ตำแหน่งที่แนะนำ: ตั้งค่าก่อน try/catch
+router.delete("/:id", verifyToken, allowRoles("admin", "CEO"), async (req, res) => {
   req._auditLogged = true;
   
   try {
@@ -439,16 +448,13 @@ router.delete("/:id", verifyToken, allowRoles("admin", "ceo"), async (req, res) 
 
     const deletedSite = rows[0];
 
-    // 🚨 การแก้ไข Subject: ใช้ชื่อไซต์อย่างเดียว
-    const logSubject = `ลบไซต์งานออกจากระบบ: ${deletedSite.site_name}`;
-
     // บันทึก Log: ลบไซต์งาน
     logActivity({
         user_id: req.user.user_id,
         username: req.user.username,
         action: 'DELETE',
-        subject: logSubject, 
-        detail: `API: DELETE /api/sites/${siteId}`,
+        subject: `ลบไซต์งานออกจากระบบ: ${deletedSite.site_name}`, 
+        detail: `ID: ${siteId}`,
         meta: { siteId: siteId, siteName: deletedSite.site_name }
     });
     

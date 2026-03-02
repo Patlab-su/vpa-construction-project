@@ -14,8 +14,12 @@ const { logActivity } = require('../middleware/logActivity');
 // 📂 config multer สำหรับ upload profile picture
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    // ใช้ path.join แบบที่ถูกต้องสำหรับ Node environment
-    cb(null, path.join(process.cwd(), "uploads", "profiles"));
+    // ตรวจสอบและสร้างโฟลเดอร์ถ้าไม่มีอยู่จริง เพื่อป้องกันการพัง
+    const dir = path.join(process.cwd(), "uploads", "profiles");
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    cb(null, dir);
   },
   filename: (req, file, cb) => {
     const unique = Date.now() + "-" + Math.round(Math.random() * 1e9);
@@ -25,7 +29,7 @@ const storage = multer.diskStorage({
 const upload = multer({ storage });
 
 // =================================================================
-// GET ROUTES (ไม่มีการเปลี่ยนแปลง Log เพราะไม่กระทบข้อมูล)
+// GET ROUTES
 // =================================================================
 
 router.get('/', async (req, res) => {
@@ -93,22 +97,15 @@ router.get('/:id', async (req, res) => {
 });
 
 // =================================================================
-// POST / PUT / DELETE ROUTES (มีการเปลี่ยนแปลงข้อมูล จึงต้องบันทึก Log)
+// POST / PUT / DELETE ROUTES
 // =================================================================
 
-/**
- * POST /api/users
- * สร้าง user ใหม่
- */
 router.post(
   '/',
   async (req, res) => {
-    // ❗❗ [การแก้ไข] ตั้งค่า Audit Log Flag ก่อนเริ่มทำงาน
     req._auditLogged = true;
-
     try {
       const creator = req.user || {};
-      
       const {
         username,
         password,
@@ -156,8 +153,8 @@ router.post(
           user_id: creator.user_id,
           username: creator.username,
           action: 'CREATE',
-          subject: `เพิ่มผู้ใช้งาน: ${newUser.display_name || newUser.username}`, // 🚨 แก้ Subject
-          detail: `API: POST /api/users (ID: ${newUser.user_id}, Role: ${newUser.role})`, // 🚨 แก้ Detail
+          subject: `เพิ่มผู้ใช้งาน: ${newUser.display_name || newUser.username}`,
+          detail: `API: POST /api/users (ID: ${newUser.user_id}, Role: ${newUser.role})`,
           meta: { targetUserId: newUser.user_id }
         });
       }
@@ -180,13 +177,13 @@ router.post(
 
 /**
  * PUT /api/users/:id
+ * แก้ไขโดยใช้ COALESCE เพื่อป้องกัน Error 500 เมื่อค่าส่งมาไม่ครบ
  */
 router.put(
   '/:id',
   upload.single("profile_picture"),
   async (req, res) => {
     let fileCleanup = false;
-    // ❗❗ [การแก้ไข] ตั้งค่า Audit Log Flag ก่อนเริ่มทำงาน
     req._auditLogged = true;
     
     try {
@@ -207,21 +204,33 @@ router.put(
       const filePath = req.file ? `/uploads/profiles/${req.file.filename}` : null;
       if (req.file) fileCleanup = true;
 
+      // ใช้ COALESCE($X, column_name) เพื่อว่าถ้าค่าส่งมาเป็น undefined/null ให้ใช้ค่าเดิมใน DB
       const result = await pool.query(`
         UPDATE users SET
-          email = $1,
-          phone = $2,
-          display_name = $3,
-          first_name = $4,
-          last_name = $5,
-          nickname = $6,
-          is_active = $7,
+          email = COALESCE($1, email),
+          phone = COALESCE($2, phone),
+          display_name = COALESCE($3, display_name),
+          first_name = COALESCE($4, first_name),
+          last_name = COALESCE($5, last_name),
+          nickname = COALESCE($6, nickname),
+          is_active = COALESCE($7, is_active),
           profile_picture = COALESCE($8, profile_picture),
           role = COALESCE($9, role),
           updated_at = CURRENT_TIMESTAMP
         WHERE user_id = $10
         RETURNING user_id, username, display_name, role, updated_at
-      `, [email, phone, display_name, first_name, last_name, nickname, is_active, filePath, role, id]);
+      `, [
+        email || null, 
+        phone || null, 
+        display_name || null, 
+        first_name || null, 
+        last_name || null, 
+        nickname || null, 
+        is_active !== undefined ? (is_active === 'true' || is_active === true) : null,
+        filePath, 
+        role || null, 
+        id
+      ]);
 
       if (!result.rows.length) return res.status(404).json({ success: false, message: 'User not found' });
 
@@ -232,7 +241,7 @@ router.put(
           user_id: editor.user_id,
           username: editor.username,
           action: 'UPDATE',
-          subject: `แก้ไขข้อมูลผู้ใช้งาน: ${updatedUser.display_name || updatedUser.username}`, // 🚨 แก้ Subject
+          subject: `แก้ไขข้อมูลผู้ใช้งาน: ${updatedUser.display_name || updatedUser.username}`,
           detail: `API: PUT /api/users/${id}`,
           meta: { targetUserId: id }
         });
@@ -249,15 +258,10 @@ router.put(
   }
 );
 
-/**
- * DELETE /api/users/:id
- */
 router.delete(
   '/:id',
   async (req, res) => {
-    // ❗❗ [การแก้ไข] ตั้งค่า Audit Log Flag ก่อนเริ่มทำงาน
     req._auditLogged = true;
-    
     try {
       const deleter = req.user || {};
       const { id } = req.params;
@@ -266,22 +270,20 @@ router.delete(
         `SELECT username, display_name FROM users WHERE user_id = $1`,
         [id]
       );
+      if (!userResult.rows.length) return res.status(404).json({ success: false, message: 'User not found' });
       const oldUser = userResult.rows[0];
 
-      // โค้ดเดิมมีการใช้ DELETE แต่เปลี่ยนเป็น UPDATE is_active = false
       const result = await pool.query(`
         UPDATE users SET is_active = false, updated_at = CURRENT_TIMESTAMP
         WHERE user_id = $1 RETURNING user_id, username
       `, [id]);
-
-      if (!result.rows.length) return res.status(404).json({ success: false, message: 'User not found' });
 
       if (deleter.user_id) {
         logActivity({
           user_id: deleter.user_id,
           username: deleter.username,
           action: 'DELETE',
-          subject: `ปิดใช้งานบัญชี: ${oldUser.display_name || oldUser.username}`, // 🚨 แก้ Subject
+          subject: `ปิดใช้งานบัญชี: ${oldUser.display_name || oldUser.username}`,
           detail: `API: DELETE /api/users/${id}`,
           meta: { targetUserId: id }
         });
@@ -294,6 +296,5 @@ router.delete(
     }
   }
 );
-
 
 module.exports = router;

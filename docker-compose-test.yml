@@ -1,0 +1,45 @@
+version: '3.8'
+
+services:
+  # 🟢 ฐานข้อมูลจำลองสำหรับ Tester
+  vpa_postgres_test:
+    image: postgres:15
+    container_name: vpa_postgres_test
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_DB: vpa_test
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admintest
+    volumes:
+      - vpa_test_db_data:/var/lib/postgresql/data
+
+  # 🟢 Backend สำหรับ Tester
+  vpa_backend_test:
+    build: 
+      context: ./Backend
+    container_name: vpa_backend_test
+    ports:
+      - "3001:3000"
+    env_file:
+      - .env.test
+    environment:
+      - DB_HOST=vpa_postgres_test
+      - DB_PORT=5432
+      - DB_NAME=vpa_test
+    depends_on:
+      - vpa_postgres_test
+
+  # 🟢 Frontend สำหรับ Tester
+  vpa_frontend_test:
+    build:
+      context: ../vpa_frontend
+      dockerfile: Dockerfile.test # 🔴 เรียกใช้ Dockerfile ตัวใหม่เพื่อแยก Environment
+    container_name: vpa_frontend_test
+    ports:
+      - "3002:80"
+    depends_on:
+      - vpa_backend_test
+
+volumes:
+  vpa_test_db_data:
