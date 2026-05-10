@@ -134,5 +134,44 @@ router.post('/', verifyToken, allowRoles('admin', 'CEO', 'Secretary'), upload.si
         res.status(500).json({ success: false, message: "Internal server error" });
     }
 });
+router.get('/income-summary-export', verifyToken, allowRoles('admin', 'CEO', 'Secretary'), async (req, res) => {
+    try {
+        const { site_id, start_date, end_date } = req.query;
+        let query = `
+            SELECT 
+                COALESCE(s.site_name, i.custom_company_name, 'ไม่ระบุ') AS site_name,
+                SUM(i.amount) AS total_amount
+            FROM incomes i
+            LEFT JOIN sites s ON i.site_id = s.site_id
+            WHERE 1=1
+        `;
+        const values = [];
+        let paramIndex = 1;
 
+        if (site_id && site_id !== 'all') {
+            query += ` AND i.site_id = $${paramIndex++}`;
+            values.push(site_id);
+        }
+        if (start_date) {
+            query += ` AND (i.transfer_date >= $${paramIndex} OR i.check_date >= $${paramIndex})`;
+            values.push(start_date);
+            paramIndex++;
+        }
+        if (end_date) {
+            query += ` AND (i.transfer_date <= $${paramIndex} OR i.check_date <= $${paramIndex})`;
+            values.push(end_date);
+            paramIndex++;
+        }
+
+        query += ` GROUP BY s.site_name, i.custom_company_name ORDER BY total_amount DESC;`;
+
+        const result = await pool.query(query, values);
+        
+        // ส่งข้อมูลกลับไปให้หน้าบ้านทำไฟล์ Excel/CSV
+        res.json({ success: true, data: result.rows });
+    } catch (error) {
+        console.error("Error exporting income summary:", error);
+        res.status(500).json({ success: false, message: "Internal server error" });
+    }
+});
 module.exports = router;
